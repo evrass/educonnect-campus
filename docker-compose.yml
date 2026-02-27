@@ -1,0 +1,318 @@
+version: '3.8'
+
+# ===================================================================
+# EDUCONNECT CAMPUS - Docker Compose Configuration
+#
+# Ce fichier permet de démarrer tous les services nécessaires:
+# - PostgreSQL (base de données principale)
+# - MongoDB (logs et notifications)
+# - Redis (cache et sessions)
+# - RabbitMQ (message broker)
+# - Backend Spring Boot (API principale)
+# - Notification Service (Node.js)
+# - Payment Service (Node.js)
+#
+# Commandes:
+#   docker-compose up -d        # Démarrer tous les services
+#   docker-compose down         # Arrêter tous les services
+#   docker-compose logs -f      # Voir les logs
+#   docker-compose ps           # Voir le statut des services
+# ===================================================================
+
+services:
+  # ==================== POSTGRESQL ====================
+  postgres:
+    image: postgres:15-alpine
+    container_name: educonnect-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: educonnect_db
+      POSTGRES_USER: educonnect_user
+      POSTGRES_PASSWORD: EduConnect2024!
+      POSTGRES_INITDB_ARGS: "-E UTF8"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Script d'initialisation (optionnel)
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U educonnect_user -d educonnect_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - educonnect-network
+
+  # ==================== MONGODB ====================
+  mongodb:
+    image: mongo:6-jammy
+    container_name: educonnect-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: EduConnect2024!
+      MONGO_INITDB_DATABASE: educonnect_logs
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+      - mongodb_config:/data/configdb
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - educonnect-network
+
+  # ==================== REDIS ====================
+  redis:
+    image: redis:7-alpine
+    container_name: educonnect-redis
+    restart: unless-stopped
+    command: redis-server --requirepass EduConnect2024! --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - educonnect-network
+
+  # ==================== RABBITMQ ====================
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: educonnect-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: educonnect
+      RABBITMQ_DEFAULT_PASS: EduConnect2024!
+      RABBITMQ_DEFAULT_VHOST: educonnect_vhost
+    ports:
+      - "5672:5672"   # AMQP port
+      - "15672:15672" # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - educonnect-network
+
+  # ==================== BACKEND SPRING BOOT ====================
+  backend:
+    build:
+      context: ./backend-spring
+      dockerfile: Dockerfile
+    container_name: educonnect-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      # Database
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/educonnect_db
+      SPRING_DATASOURCE_USERNAME: educonnect_user
+      SPRING_DATASOURCE_PASSWORD: EduConnect2024!
+
+      # Redis
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: EduConnect2024!
+
+      # RabbitMQ
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: educonnect
+      SPRING_RABBITMQ_PASSWORD: EduConnect2024!
+      SPRING_RABBITMQ_VIRTUAL_HOST: educonnect_vhost
+
+      # JWT
+      JWT_SECRET: VotreCleSecreteTresFortePourJWTProduction2024!
+      JWT_EXPIRATION: 86400000
+
+      # AES Encryption
+      ENCRYPTION_AES_KEY: VotreCleAES256TresForte32Caracteres!
+
+      # Server
+      SERVER_PORT: 8080
+      SPRING_PROFILES_ACTIVE: docker
+    ports:
+      - "8080:8080"
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - educonnect-network
+
+  # ==================== NOTIFICATION SERVICE (Node.js) ====================
+  notification-service:
+    build:
+      context: ./microservices/notification-service
+      dockerfile: Dockerfile
+    container_name: educonnect-notifications
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      # Server
+      PORT: 3001
+      NODE_ENV: production
+
+      # MongoDB
+      MONGODB_URI: mongodb://admin:EduConnect2024!@mongodb:27017/educonnect_logs?authSource=admin
+
+      # RabbitMQ
+      RABBITMQ_URL: amqp://educonnect:EduConnect2024!@rabbitmq:5672/educonnect_vhost
+      RABBITMQ_QUEUE_NOTIFICATIONS: notifications.queue
+
+      # Email (Gmail exemple - À REMPLACER)
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: 587
+      SMTP_SECURE: false
+      SMTP_USER: votre-email@gmail.com
+      SMTP_PASSWORD: votre-mot-de-passe-app
+      EMAIL_FROM: noreply@educonnect.campus
+
+      # SMS (Twilio - À REMPLACER)
+      TWILIO_ACCOUNT_SID: ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+      TWILIO_AUTH_TOKEN: your_auth_token_here
+      TWILIO_PHONE_NUMBER: +1234567890
+
+      # Redis (pour rate limiting)
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: EduConnect2024!
+    ports:
+      - "3001:3001"
+    volumes:
+      - notification_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - educonnect-network
+
+  # ==================== PAYMENT SERVICE (Node.js) ====================
+  payment-service:
+    build:
+      context: ./microservices/payment-service
+      dockerfile: Dockerfile
+    container_name: educonnect-payments
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      # Server
+      PORT: 3002
+      NODE_ENV: production
+
+      # MongoDB
+      MONGODB_URI: mongodb://admin:EduConnect2024!@mongodb:27017/educonnect_logs?authSource=admin
+
+      # RabbitMQ
+      RABBITMQ_URL: amqp://educonnect:EduConnect2024!@rabbitmq:5672/educonnect_vhost
+      RABBITMQ_QUEUE_PAYMENTS: payments.queue
+
+      # Stripe (À REMPLACER avec vos vraies clés)
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      STRIPE_PUBLISHABLE_KEY: pk_test_XXXXXXXXXXXXXXXXXXXXXXXX
+      STRIPE_WEBHOOK_SECRET: whsec_XXXXXXXXXXXXXXXXXXXXXXXX
+
+      # PayPal (À REMPLACER)
+      PAYPAL_CLIENT_ID: XXXXXXXXXXXXXXXXXXXXXXXX
+      PAYPAL_SECRET: XXXXXXXXXXXXXXXXXXXXXXXX
+      PAYPAL_MODE: sandbox # ou 'live' en production
+
+      # Currency Exchange API (gratuite)
+      EXCHANGE_RATE_API_KEY: votre-api-key-ici
+
+      # Redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: EduConnect2024!
+    ports:
+      - "3002:3002"
+    volumes:
+      - payment_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - educonnect-network
+
+  # ==================== NGINX (Reverse Proxy) ====================
+  nginx:
+    image: nginx:alpine
+    container_name: educonnect-nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - notification-service
+      - payment-service
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    networks:
+      - educonnect-network
+
+# ==================== VOLUMES ====================
+volumes:
+  postgres_data:
+    driver: local
+  mongodb_data:
+    driver: local
+  mongodb_config:
+    driver: local
+  redis_data:
+    driver: local
+  rabbitmq_data:
+    driver: local
+  backend_uploads:
+    driver: local
+  backend_logs:
+    driver: local
+  notification_logs:
+    driver: local
+  payment_logs:
+    driver: local
+
+# ==================== NETWORKS ====================
+networks:
+  educonnect-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

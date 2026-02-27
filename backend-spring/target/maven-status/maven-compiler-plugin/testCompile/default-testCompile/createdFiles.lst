@@ -1,0 +1,6 @@
+com\educonnect\campus\repository\RepositoryTests$UserRepositoryTests.class
+com\educonnect\campus\repository\RepositoryTests$CourseRepositoryTests.class
+com\educonnect\campus\repository\RepositoryTests$EnrollmentRepositoryTests.class
+com\educonnect\campus\repository\RepositoryTests$IntegrationTests.class
+com\educonnect\campus\repository\RepositoryTests$StudentRepositoryTests.class
+com\educonnect\campus\repository\RepositoryTests.class
